@@ -1348,11 +1348,6 @@
         }).join('');
     }
 
-    window.calCloseMonthlyLb = function() {
-        $('cal-monthly-lb-overlay').style.display = 'none';
-        $('cal-monthly-lb-modal').style.display = 'none';
-    };
-
     function calProcessCalendarData(activities, officialDates, year, month) {
         const daysInMonth = new Date(year, month + 1, 0).getDate();
         const data = {}; 
@@ -1398,38 +1393,21 @@
             const day = new Date(act.createdAt * 1000).getDate();
             if (!data[day] || data[day].isFuture) return;
             
-            const mId = act.media.id, type = act.media.type, title = act.media.title.english || act.media.title.userPreferred;
             const progressStr = act.progress ? String(act.progress) : "", statusStr = (act.status || "").toLowerCase();
+            
+            // IGNORE PLAN TO READ ENTIRELY
+            if (statusStr.includes('plan')) return;
+            
+            const mId = act.media.id, type = act.media.type, title = act.media.title.english || act.media.title.userPreferred;
             
             if (!stateTracker[mId]) {
                 let startedThisMonth = false;
                 let hasOfficialStartThisMonth = false;
                 
-                // Determine if a series started this month either via official dates or by checking database memory
+                // Determine if a series started this month strictly via official AniList dates
                 if (globalStartDates[mId] && globalStartDates[mId].year === year && globalStartDates[mId].month === month + 1) {
                     startedThisMonth = true;
                     if (globalStartDates[mId].day) hasOfficialStartThisMonth = true;
-                } else if (!globalStartDates[mId]) {
-                    // Check if it was ever read in a previous month; if not, it must be a new start
-                    let readBefore = false;
-                    let viewScore = year * 12 + month;
-                    for (let k in calGlobalCache) {
-                        if (!k.includes('_')) continue;
-                        let [y, m] = k.split('_').map(Number);
-                        if (y * 12 + m < viewScore) {
-                            if (calGlobalCache[k].processed && calGlobalCache[k].processed.days) {
-                                for (let d in calGlobalCache[k].processed.days) {
-                                    if (calGlobalCache[k].processed.days[d].entries && calGlobalCache[k].processed.days[d].entries[mId]) {
-                                        readBefore = true; break;
-                                    }
-                                }
-                            }
-                        }
-                        if (readBefore) break;
-                    }
-                    if (!readBefore) {
-                        startedThisMonth = true;
-                    }
                 }
                 
                 stateTracker[mId] = { 
@@ -1455,12 +1433,10 @@
             dayEntry.activityId = act.id;
             
             // Log starts detected through API status strings
-            if (statusStr.includes('plan') || statusStr.includes('start') || statusStr.includes('add')) {
+            if (statusStr.includes('start') || statusStr.includes('add')) {
                 stateTracker[mId].wasStartedThisMonth = true;
-                if (!statusStr.includes('plan')) {
-                    dayEntry.isStarted = true;
-                    stateTracker[mId].hasInferredStart = true;
-                }
+                dayEntry.isStarted = true;
+                stateTracker[mId].hasInferredStart = true;
             }
             
             // NEW: Enforce that unmapped new entries get marked as started on their first registered activity
@@ -1534,7 +1510,7 @@
                             chsAdded = 1;
                         }
                     }
-                } else if (statusStr.includes('plan') || statusStr.includes('added') || statusStr.includes('start')) {
+                } else if (statusStr.includes('added') || statusStr.includes('start')) {
                     chsAdded = 0;
                 } else {
                     chsAdded = 0; 
