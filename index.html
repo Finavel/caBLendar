@@ -1973,6 +1973,11 @@
         const syncMonthBtnMobile = $('cal-sync-month-btn-mobile');
         const allBtns = [syncBtn, syncBtnMobile, syncMonthBtn, syncMonthBtnMobile].filter(Boolean);
 
+        if (!calGlobalCache[k] || !calGlobalCache[k].processed) {
+            alert(`No cached data for ${label}. Sync this month first.`);
+            return;
+        }
+
         const beforeSnap = calSnapshotMonth(calGlobalCache[k]);
 
         try {
@@ -1980,69 +1985,12 @@
             if (syncMonthBtn) syncMonthBtn.classList.add('cal-spin');
             if (syncMonthBtnMobile) syncMonthBtnMobile.classList.add('cal-spin');
 
-            const username = $('cal-username').value.trim();
-            let userData = null;
-
-            if (username) {
-                calSetStatus("Fetching user profile...");
-                await calSleep(50);
-                try {
-                    userData = await calGetUserData(username);
-                } catch (e) {
-                    console.warn("Could not fetch user profile, normalizing cached month only:", e);
-                }
-            }
-
-            const currentUnix = Math.floor(calRealDate.getTime() / 1000);
-            calSetStatus(`Syncing ${label}...`);
+            calSetStatus(`Checking ${label} against previous indexes...`);
             await calSleep(50);
 
-            if (userData) {
-                try {
-                    const startOfFetch = Math.floor(new Date(y, m, 1).getTime() / 1000);
-                    const rawActivities = await calFetchMonthActivities(userData.id, y, m, startOfFetch);
-                    if (rawActivities && rawActivities.length > 0) {
-                        const uniqueMediaIds = [...new Set(rawActivities.map(act => act.media.id))];
-                        const officialDates = uniqueMediaIds.length > 0
-                            ? await calFetchOfficialListDates(userData.id, uniqueMediaIds)
-                            : [];
-                        const processed = calProcessCalendarData(rawActivities, officialDates, y, m);
-                        calGlobalCache[k] = {
-                            ...calGlobalCache[k],
-                            id: k,
-                            processed,
-                            lastSyncUnix: currentUnix,
-                            rawActivities,
-                            officialDates
-                        };
-                    } else if (calGlobalCache[k]?.rawActivities?.length > 0) {
-                        const existing = calGlobalCache[k];
-                        existing.processed = calProcessCalendarData(existing.rawActivities, existing.officialDates || [], y, m);
-                    }
-                } catch (err) {
-                    console.warn(`Failed live sync for ${k}, keeping cached data:`, err);
-                }
-            } else if (calGlobalCache[k]?.rawActivities?.length > 0) {
-                const existing = calGlobalCache[k];
-                existing.processed = calProcessCalendarData(existing.rawActivities, existing.officialDates || [], y, m);
-            }
+            const { adjustedEntries } = calNormalizeMonthFirstEntriesToOne(y, m);
 
-            if (!calGlobalCache[k]) {
-                calSetStatus("");
-                alert(`No data found for ${label}.`);
-                return;
-            }
-
-            calSetStatus(`Verifying first entries in ${label} start at Ch 1...`);
-            await calSleep(50);
-            const { adjustedCount, adjustedEntries } = calNormalizeMonthFirstEntriesToOne(y, m);
-
-            if (userData) {
-                calRecalculateHistoricBanners(userData.liveChapters, userData.liveTitles);
-            } else {
-                calRecalculateHistoricBanners();
-            }
-
+            calRecalculateHistoricBanners();
             await saveMonthToDB(k, calGlobalCache[k]);
 
             calLastSyncLog = calBuildSyncChangelog(beforeSnap, calGlobalCache[k], adjustedEntries, y, m);
@@ -2050,8 +1998,8 @@
 
             calNavigateMonth();
             const summaryMsg = changeCount > 0
-                ? `Synced ${label} — ${changeCount} change${changeCount === 1 ? '' : 's'} (View Changelog)`
-                : `Synced ${label} — No changes (View Changelog)`;
+                ? `Checked ${label} — ${changeCount} change${changeCount === 1 ? '' : 's'} (View Changelog)`
+                : `Checked ${label} — No changes (View Changelog)`;
             calSetStatus(summaryMsg, calOpenSyncLog);
         } catch (err) {
             calSetStatus("");
