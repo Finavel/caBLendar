@@ -147,6 +147,11 @@
             justify-content: center;
         }
         .cal-nav-btn:hover { color: var(--accent); }
+        @keyframes calSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+        .cal-spin svg { animation: calSpin 0.8s linear infinite; }
+        .mobile-sync-group { display: flex; align-items: center; gap: 6px; }
+        .status-clickable { cursor: pointer; text-decoration: underline; text-underline-offset: 3px; transition: opacity .2s ease; }
+        .status-clickable:hover { opacity: 0.75; }
         .month-label { font-weight:700; font-size:14px; color:var(--highlight); min-width:110px; text-align:center; cursor:pointer; padding:0 4px; }
 
         /* Desktop Header Layout */
@@ -593,7 +598,10 @@
             <button class="cal-nav-btn" onclick="calNextMonth()">▶</button>
         </div>
         
-        <button class="fetch-btn mobile-only" id="cal-sync-btn-mobile" onclick="calLoadAndRender()">Sync</button>
+        <div class="mobile-sync-group mobile-only">
+            <button class="fetch-btn" id="cal-sync-btn-mobile" onclick="calLoadAndRender()">Sync</button>
+            <button class="fetch-btn icon-btn-header" id="cal-sync-month-btn-mobile" onclick="calSyncMonth()" title="Sync Month & Verify Ch 1"><svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5"></path></svg></button>
+        </div>
     </div>
 
     <div class="header-row-2">
@@ -607,6 +615,7 @@
             
             <input type="text" id="cal-username" placeholder="AniList User" value="Finavel" onclick="this.value=''">
             <button id="cal-sync-btn" class="fetch-btn desktop-only" onclick="calLoadAndRender()">Sync</button>
+            <button id="cal-sync-month-btn" class="fetch-btn icon-btn-header desktop-only" onclick="calSyncMonth()" title="Sync Month & Verify Ch 1"><svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5"></path></svg></button>
             
             <div style="position:relative; flex-grow: 1; display:flex;">
                 <input type="text" id="cal-title-search" placeholder="Search series..." oninput="calDebouncedSearch()" style="width: 100%;">
@@ -669,6 +678,17 @@
     <div id="cal-monthly-lb-content">
         <!-- Populated dynamically -->
     </div>
+</div>
+
+<!-- Sync Month Changelog Modal -->
+<div class="modal-overlay" id="cal-synclog-overlay" onclick="calCloseSyncLog()"></div>
+<div class="tier-modal glass" id="cal-synclog-modal" style="width: 520px; max-width: 95vw; max-height: 85vh;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; gap: 12px;">
+        <span id="cal-synclog-title" style="font-size:18px; font-weight:800; color:var(--highlight); line-height: 1.2;">Sync Month Changelog</span>
+        <button class="cal-nav-btn" style="background:rgba(0,0,0,0.15); border-radius:8px; padding:6px 12px;" onclick="calCloseSyncLog()">✕</button>
+    </div>
+    <div id="cal-synclog-summary" style="margin-bottom:14px;"></div>
+    <div id="cal-synclog-list" style="display:flex; flex-direction:column; gap:8px;"></div>
 </div>
 
 <!-- Modals -->
@@ -742,7 +762,20 @@
     let calSearchTimeout;
     
     // Minimal status setting to avoid persistent UI spam
-    const calSetStatus = (msg) => { $('cal-status-message').innerText = msg; };
+    let calLastSyncLog = null;
+    const calSetStatus = (msg, onClickFn = null) => {
+        const el = $('cal-status-message');
+        el.innerText = msg;
+        if (onClickFn && msg) {
+            el.classList.add('status-clickable');
+            el.onclick = onClickFn;
+            el.title = 'Click to view Sync Month changelog';
+        } else {
+            el.classList.remove('status-clickable');
+            el.onclick = null;
+            el.removeAttribute('title');
+        }
+    };
     const calSleep = (ms) => new Promise(r => setTimeout(r, ms));
 
     // LB State
@@ -997,6 +1030,7 @@
         calCloseHistory();
         calCloseAdvModal();
         calCloseMonthlyLb();
+        calCloseSyncLog();
         calCurrentYear = y;
         calCurrentMonth = m;
         calNavigateMonth();
@@ -1360,12 +1394,33 @@
             }
         }
         
+        // Collect all series seen in earlier cached months
+        const currentMonthVal = year * 12 + month;
+        const previouslySeenIds = new Set();
+        const previouslySeenTitles = new Set();
+        for (const k in calGlobalCache) {
+            if (!k.includes('_')) continue;
+            const [kY, kM] = k.split('_').map(Number);
+            if (kY * 12 + kM < currentMonthVal) {
+                const prevDays = calGlobalCache[k].processed?.days;
+                if (!prevDays) continue;
+                for (const d in prevDays) {
+                    const list = prevDays[d].entriesList || Object.values(prevDays[d].entries || {});
+                    list.forEach(e => {
+                        if (e.id) previouslySeenIds.add(Number(e.id));
+                        if (e.title) previouslySeenTitles.add(e.title);
+                    });
+                }
+            }
+        }
+
         let globalStartDates = {};
         officialDates.forEach(entry => {
             if (!entry.media) return;
-            if (entry.startedAt && entry.startedAt.year && entry.startedAt.month && entry.startedAt.day) {
+            if (entry.startedAt && entry.startedAt.year && entry.startedAt.month) {
                 globalStartDates[entry.media.id] = entry.startedAt;
-                
+            }
+            if (entry.startedAt && entry.startedAt.year && entry.startedAt.month && entry.startedAt.day) {
                 if (entry.startedAt.year === year && entry.startedAt.month === month + 1) {
                     const sDay = entry.startedAt.day;
                     if (sDay && !data[sDay].isFuture) {
@@ -1418,14 +1473,25 @@
             
             const mId = act.media.id, type = act.media.type, title = act.media.title.english || act.media.title.userPreferred;
             
+            const isReread = statusStr.includes('reread');
+
             if (!stateTracker[mId]) {
                 let startedThisMonth = false;
                 let hasOfficialStartThisMonth = false;
                 
-                // Determine if a series started this month strictly via official AniList dates
-                if (globalStartDates[mId] && globalStartDates[mId].year === year && globalStartDates[mId].month === month + 1) {
+                const startDate = globalStartDates[mId];
+                const startedBeforeThisMonth = !!(
+                    startDate &&
+                    (startDate.year < year || (startDate.year === year && startDate.month < month + 1))
+                );
+                const hasPriorEntry = previouslySeenIds.has(Number(mId)) || previouslySeenTitles.has(title) || startedBeforeThisMonth;
+                
+                if (startDate && startDate.year === year && startDate.month === month + 1) {
                     startedThisMonth = true;
-                    if (globalStartDates[mId].day) hasOfficialStartThisMonth = true;
+                    if (startDate.day) hasOfficialStartThisMonth = true;
+                } else if (!hasPriorEntry && !isReread) {
+                    // No previous entries found: treat as newly started so chapters catalog from Ch 1
+                    startedThisMonth = true;
                 }
                 
                 stateTracker[mId] = { 
@@ -1449,6 +1515,7 @@
             
             const dayEntry = data[day].entries[mId];
             dayEntry.activityId = act.id;
+            if (isReread) dayEntry.isReread = true;
             
             // Log starts detected through API status strings
             if (statusStr.includes('start') || statusStr.includes('add')) {
@@ -1486,32 +1553,24 @@
             }
             else if (singleMatch) { 
                 currentProgress = parseInt(singleMatch[1]); 
-                if (isFirstSignificantProgress && currentProgress > 1) {
+                if (isFirstSignificantProgress && currentProgress >= 1) {
                     chsAdded = currentProgress;
                 } else if (stateTracker[mId].lastProgress !== -1 && currentProgress > stateTracker[mId].lastProgress) { 
                     chsAdded = currentProgress - stateTracker[mId].lastProgress; 
                 } else { 
-                    if (currentProgress === 1 && stateTracker[mId].wasStartedThisMonth && !stateTracker[mId].hasSeenExplicitProgress) {
-                        chsAdded = 0; 
-                    } else {
-                        chsAdded = 1; 
-                    }
+                    chsAdded = 1; 
                 } 
             }
             else if (progressStr === "") { 
                 let txtSingle = statusStr.match(/(?:chapter|episode)s?\s+(\d+)/i); 
                 if (txtSingle) { 
                     currentProgress = parseInt(txtSingle[1]); 
-                    if (isFirstSignificantProgress && currentProgress > 1) {
+                    if (isFirstSignificantProgress && currentProgress >= 1) {
                         chsAdded = currentProgress;
                     } else if (stateTracker[mId].lastProgress !== -1 && currentProgress > stateTracker[mId].lastProgress) {
                         chsAdded = currentProgress - stateTracker[mId].lastProgress;
                     } else {
-                        if (currentProgress === 1 && stateTracker[mId].wasStartedThisMonth && !stateTracker[mId].hasSeenExplicitProgress) {
-                            chsAdded = 0;
-                        } else {
-                            chsAdded = 1; 
-                        }
+                        chsAdded = 1; 
                     }
                 } else if (statusStr.includes('completed')) {
                     let total = dayEntry.totalSeriesChapters || 0;
@@ -1538,9 +1597,9 @@
             dayEntry.maxProgress = Math.max(dayEntry.maxProgress, currentProgress); 
             dayEntry.chaptersRead += chsAdded;
             
-            if (currentProgress > 1 || (currentProgress === 1 && !isFirstSignificantProgress)) {
+            if (currentProgress >= 1) {
                 stateTracker[mId].hasSeenExplicitProgress = true;
-                stateTracker[mId].lastProgress = currentProgress;
+                stateTracker[mId].lastProgress = Math.max(stateTracker[mId].lastProgress, currentProgress);
             }
             stateTracker[mId].chaptersLoggedThisMonth += chsAdded;
         });
@@ -1626,6 +1685,381 @@
         } finally { 
             syncBtn.innerText = "Sync"; syncBtn.disabled = false; 
             if(syncBtnMobile) { syncBtnMobile.innerText = "Sync"; syncBtnMobile.disabled = false; }
+        }
+    }
+
+    function calSnapshotMonth(monthBlock) {
+        if (!monthBlock || !monthBlock.processed || !monthBlock.processed.days) return null;
+        const p = monthBlock.processed;
+        const daysSnap = {};
+        for (const d in p.days) {
+            const list = p.days[d].entriesList || [];
+            daysSnap[d] = {};
+            list.forEach(e => {
+                const key = e.id ? `id:${e.id}` : `t:${(e.title || '').toLowerCase()}`;
+                daysSnap[d][key] = {
+                    id: e.id,
+                    title: e.title,
+                    type: e.type,
+                    chaptersRead: e.chaptersRead || 0,
+                    maxProgress: e.maxProgress || 0,
+                    isStarted: !!e.isStarted,
+                    isCompleted: !!e.isCompleted
+                };
+            });
+        }
+        return {
+            stats: { ...(p.stats || { chapters: 0, titles: 0, started: 0, finished: 0 }) },
+            days: daysSnap
+        };
+    }
+
+    function calBuildSyncChangelog(beforeSnap, afterBlock, ch1Adjustments, year, month) {
+        const afterSnap = calSnapshotMonth(afterBlock);
+        const items = [];
+        const daysInMonth = new Date(year, month + 1, 0).getDate();
+        const ch1Map = {};
+        (ch1Adjustments || []).forEach(a => {
+            ch1Map[`${a.day}_${a.key}`] = a;
+        });
+
+        for (let day = 1; day <= daysInMonth; day++) {
+            const bDay = beforeSnap?.days?.[day] || {};
+            const aDay = afterSnap?.days?.[day] || {};
+            const allKeys = new Set([...Object.keys(bDay), ...Object.keys(aDay)]);
+
+            allKeys.forEach(key => {
+                const b = bDay[key];
+                const a = aDay[key];
+                const ch1Fix = ch1Map[`${day}_${key}`];
+
+                if (!b && a) {
+                    const details = [];
+                    if (a.chaptersRead > 0) {
+                        const unit = a.type === 'ANIME' ? (a.chaptersRead === 1 ? 'Ep' : 'Eps') : (a.chaptersRead === 1 ? 'Ch' : 'Chs');
+                        details.push(`+${a.chaptersRead} ${unit}${a.maxProgress > 0 ? ` (${a.type === 'ANIME' ? 'Ep' : 'Ch'} ${Math.max(1, a.maxProgress - a.chaptersRead + 1)}${a.chaptersRead > 1 ? '-' + a.maxProgress : ''})` : ''}`);
+                    }
+                    if (a.isStarted) details.push('Started');
+                    if (a.isCompleted) details.push('Finished');
+                    if (ch1Fix) details.push(`Ch 1 backfill (+${ch1Fix.from} → +${ch1Fix.to})`);
+                    items.push({ day, kind: 'added', title: a.title, changes: details.length ? details : ['Logged'] });
+                } else if (b && !a) {
+                    items.push({ day, kind: 'removed', title: b.title, changes: [`Removed (was +${b.chaptersRead})`] });
+                } else if (b && a) {
+                    const diffs = [];
+                    if (b.chaptersRead !== a.chaptersRead) {
+                        const unit = a.type === 'ANIME' ? 'Eps' : 'Chs';
+                        const tag = ch1Fix ? ' (Ch 1 fix)' : '';
+                        diffs.push(`${unit}: +${b.chaptersRead} → +${a.chaptersRead}${tag}`);
+                    } else if (ch1Fix) {
+                        diffs.push(`Ch 1 backfill: +${ch1Fix.from} → +${ch1Fix.to}`);
+                    }
+                    if (b.isStarted !== a.isStarted) {
+                        diffs.push(a.isStarted ? 'Marked Started' : 'Unmarked Started');
+                    }
+                    if (b.isCompleted !== a.isCompleted) {
+                        diffs.push(a.isCompleted ? 'Marked Finished' : 'Unmarked Finished');
+                    }
+                    if (diffs.length > 0) {
+                        items.push({ day, kind: 'updated', title: a.title, changes: diffs });
+                    }
+                }
+            });
+        }
+
+        items.sort((x, y) => x.day - y.day || x.title.localeCompare(y.title));
+
+        return {
+            year,
+            month,
+            label: `${calMonthNames[month]} ${year}`,
+            hadBefore: !!beforeSnap,
+            beforeStats: beforeSnap ? beforeSnap.stats : null,
+            afterStats: afterSnap ? afterSnap.stats : { chapters: 0, titles: 0, started: 0, finished: 0 },
+            items
+        };
+    }
+
+    function calOpenSyncLog() {
+        if (!calLastSyncLog) return;
+        const log = calLastSyncLog;
+        $('cal-synclog-title').innerText = `${log.label} Sync Changelog`;
+
+        const summaryEl = $('cal-synclog-summary');
+        const listEl = $('cal-synclog-list');
+
+        const fmtDelta = (afterVal, beforeVal, color) => {
+            if (!log.hadBefore || beforeVal === undefined) {
+                return `<span style="color:${color}; font-weight:800;">${afterVal}</span>`;
+            }
+            const diff = afterVal - beforeVal;
+            const sign = diff > 0 ? `+${diff}` : `${diff}`;
+            const deltaHtml = diff !== 0 ? ` <span style="font-size:10px; opacity:0.85;">(${sign})</span>` : '';
+            return `<span style="color:${color}; font-weight:800;">${afterVal}</span>${deltaHtml}`;
+        };
+
+        summaryEl.innerHTML = `
+            <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; background:rgba(0,0,0,0.2); padding:10px; border-radius:8px; border:1px solid var(--glass-border); text-align:center;">
+                <div><div style="font-size:14px;">${fmtDelta(log.afterStats.chapters, log.beforeStats?.chapters, '#70b5f9')}</div><div style="font-size:10px; color:var(--text-muted); text-transform:uppercase;">Chapters</div></div>
+                <div><div style="font-size:14px;">${fmtDelta(log.afterStats.titles, log.beforeStats?.titles, '#fff')}</div><div style="font-size:10px; color:var(--text-muted); text-transform:uppercase;">Titles</div></div>
+                <div><div style="font-size:14px;">${fmtDelta(log.afterStats.started, log.beforeStats?.started, '#69f0ae')}</div><div style="font-size:10px; color:var(--text-muted); text-transform:uppercase;">Started</div></div>
+                <div><div style="font-size:14px;">${fmtDelta(log.afterStats.finished, log.beforeStats?.finished, '#b39ddb')}</div><div style="font-size:10px; color:var(--text-muted); text-transform:uppercase;">Finished</div></div>
+            </div>
+        `;
+
+        if (log.items.length === 0) {
+            listEl.innerHTML = `<div style="text-align:center; color:var(--text-muted); font-size:13px; padding:20px;">No changes detected — every entry in ${log.label} was already up to date and every first-entry series already started at Ch 1.</div>`;
+        } else {
+            const badgeStyle = {
+                added: 'color:#69f0ae; border:1px solid #69f0ae;',
+                updated: 'color:var(--accent); border:1px solid var(--accent);',
+                removed: 'color:#ff6b6b; border:1px solid #ff6b6b;'
+            };
+            const badgeLabel = { added: 'Added', updated: 'Updated', removed: 'Removed' };
+
+            listEl.innerHTML = log.items.map(it => `
+                <div style="background:rgba(0,0,0,0.25); border:1px solid var(--glass-border); padding:10px 12px; border-radius:8px; cursor:pointer; transition:0.2s;" onclick="calJumpToDate(${log.year}, ${log.month}, ${it.day})" onmouseover="this.style.borderColor='var(--accent)'; this.style.transform='translateX(3px)'" onmouseout="this.style.borderColor='var(--glass-border)'; this.style.transform='none'">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px;">
+                        <span style="font-weight:700; color:var(--highlight); font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${calMonthNames[log.month].substring(0, 3)} ${it.day} · ${it.title}</span>
+                        <span style="${badgeStyle[it.kind]} padding:1px 6px; border-radius:4px; font-size:10px; font-weight:700; flex-shrink:0;">${badgeLabel[it.kind]}</span>
+                    </div>
+                    <div style="font-size:12px; color:var(--text-muted);">${it.changes.join(' · ')}</div>
+                </div>
+            `).join('');
+        }
+
+        $('cal-synclog-overlay').style.display = 'block';
+        $('cal-synclog-modal').style.display = 'block';
+    }
+
+    function calCloseSyncLog() {
+        if ($('cal-synclog-overlay')) $('cal-synclog-overlay').style.display = 'none';
+        if ($('cal-synclog-modal')) $('cal-synclog-modal').style.display = 'none';
+    }
+
+    function calNormalizeMonthFirstEntriesToOne(targetYear, targetMonth) {
+        const targetKey = `${targetYear}_${targetMonth}`;
+        const targetVal = targetYear * 12 + targetMonth;
+        const monthBlock = calGlobalCache[targetKey];
+        const processed = monthBlock?.processed;
+        if (!processed || !processed.days) return { adjustedCount: 0, adjustedEntries: [] };
+
+        // Scan all earlier logged months in the index to find series already seen before this month
+        const seenFirstProgress = new Set();
+        const seenStarted = new Set();
+
+        const earlierKeys = Object.keys(calGlobalCache)
+            .filter(k => k.includes('_'))
+            .filter(k => {
+                const [y, m] = k.split('_').map(Number);
+                return (y * 12 + m) < targetVal;
+            })
+            .sort((a, b) => {
+                const [aY, aM] = a.split('_').map(Number);
+                const [bY, bM] = b.split('_').map(Number);
+                return (aY * 12 + aM) - (bY * 12 + bM);
+            });
+
+        earlierKeys.forEach(k => {
+            const p = calGlobalCache[k]?.processed;
+            if (!p || !p.days) return;
+            for (const day in p.days) {
+                const dayData = p.days[day];
+                if (!dayData || dayData.isFuture) continue;
+                const list = dayData.entriesList || Object.values(dayData.entries || {});
+                list.forEach(e => {
+                    if (e.type === 'ANIME' || e.isReread) return;
+                    const idKey = e.id ? `id:${e.id}` : null;
+                    const titleKey = e.title ? `t:${e.title.toLowerCase()}` : null;
+                    if (e.isStarted) {
+                        if (idKey) seenStarted.add(idKey);
+                        if (titleKey) seenStarted.add(titleKey);
+                    }
+                    if (e.maxProgress > 0 || e.chaptersRead > 0) {
+                        if (idKey) seenFirstProgress.add(idKey);
+                        if (titleKey) seenFirstProgress.add(titleKey);
+                    }
+                });
+            }
+        });
+
+        let adjustedCount = 0;
+        const adjustedEntries = [];
+        const daysInMonth = new Date(targetYear, targetMonth + 1, 0).getDate();
+        let monthChapters = 0, monthTitles = new Set(), monthStarted = 0, monthFinished = 0;
+
+        for (let day = 1; day <= daysInMonth; day++) {
+            const dayData = processed.days[day];
+            if (!dayData || dayData.isFuture) continue;
+
+            const list = dayData.entriesList || [];
+            list.forEach(e => {
+                if (e.type === 'ANIME' || e.isReread) return;
+
+                const idKey = e.id ? `id:${e.id}` : null;
+                const titleKey = e.title ? `t:${e.title.toLowerCase()}` : null;
+                const primaryKey = idKey || titleKey;
+                const hasProgressSeen = (idKey && seenFirstProgress.has(idKey)) || (titleKey && seenFirstProgress.has(titleKey));
+                const hasStartSeen = (idKey && seenStarted.has(idKey)) || (titleKey && seenStarted.has(titleKey));
+
+                if (e.isStarted) {
+                    if (idKey) seenStarted.add(idKey);
+                    if (titleKey) seenStarted.add(titleKey);
+                }
+
+                if (!hasProgressSeen) {
+                    if (e.maxProgress > 0) {
+                        if (e.chaptersRead < e.maxProgress) {
+                            const prevCh = e.chaptersRead;
+                            e.chaptersRead = e.maxProgress;
+                            adjustedCount++;
+                            adjustedEntries.push({ day, key: primaryKey, title: e.title, from: prevCh, to: e.maxProgress });
+                        }
+                        if (!hasStartSeen && !e.isStarted) {
+                            e.isStarted = true;
+                            if (idKey) seenStarted.add(idKey);
+                            if (titleKey) seenStarted.add(titleKey);
+                        }
+                        if (idKey) seenFirstProgress.add(idKey);
+                        if (titleKey) seenFirstProgress.add(titleKey);
+
+                        if (dayData.entries && e.id && dayData.entries[e.id]) {
+                            dayData.entries[e.id].chaptersRead = e.chaptersRead;
+                            dayData.entries[e.id].isStarted = e.isStarted;
+                        }
+                    } else if (e.chaptersRead > 0) {
+                        if (idKey) seenFirstProgress.add(idKey);
+                        if (titleKey) seenFirstProgress.add(titleKey);
+                    }
+                }
+            });
+
+            let dChapters = 0, dStarted = 0, dFinished = 0;
+            list.forEach(e => {
+                if (e.type !== 'ANIME') {
+                    dChapters += e.chaptersRead || 0;
+                    if (e.isStarted) { dStarted++; monthStarted++; }
+                    if (e.isCompleted) { dFinished++; monthFinished++; }
+                    if (e.chaptersRead > 0 || e.isStarted || e.isCompleted) {
+                        monthChapters += e.chaptersRead || 0;
+                        monthTitles.add(e.title);
+                    }
+                }
+            });
+            list.sort((a, b) => (b.chaptersRead || 0) - (a.chaptersRead || 0));
+            const dTitles = list.filter(e => e.type !== 'ANIME').length;
+            dayData.summary = { chapters: dChapters, titles: dTitles, started: dStarted, finished: dFinished };
+        }
+
+        processed.stats = {
+            chapters: monthChapters,
+            titles: monthTitles.size,
+            started: monthStarted,
+            finished: monthFinished
+        };
+
+        return { adjustedCount, adjustedEntries };
+    }
+
+    async function calSyncMonth() {
+        const y = calCurrentYear;
+        const m = calCurrentMonth;
+        const k = `${y}_${m}`;
+        const label = `${calMonthNames[m].substring(0, 3)} ${y}`;
+
+        const syncBtn = $('cal-sync-btn');
+        const syncBtnMobile = $('cal-sync-btn-mobile');
+        const syncMonthBtn = $('cal-sync-month-btn');
+        const syncMonthBtnMobile = $('cal-sync-month-btn-mobile');
+        const allBtns = [syncBtn, syncBtnMobile, syncMonthBtn, syncMonthBtnMobile].filter(Boolean);
+
+        const beforeSnap = calSnapshotMonth(calGlobalCache[k]);
+
+        try {
+            allBtns.forEach(b => b.disabled = true);
+            if (syncMonthBtn) syncMonthBtn.classList.add('cal-spin');
+            if (syncMonthBtnMobile) syncMonthBtnMobile.classList.add('cal-spin');
+
+            const username = $('cal-username').value.trim();
+            let userData = null;
+
+            if (username) {
+                calSetStatus("Fetching user profile...");
+                await calSleep(50);
+                try {
+                    userData = await calGetUserData(username);
+                } catch (e) {
+                    console.warn("Could not fetch user profile, normalizing cached month only:", e);
+                }
+            }
+
+            const currentUnix = Math.floor(calRealDate.getTime() / 1000);
+            calSetStatus(`Syncing ${label}...`);
+            await calSleep(50);
+
+            if (userData) {
+                try {
+                    const startOfFetch = Math.floor(new Date(y, m, 1).getTime() / 1000);
+                    const rawActivities = await calFetchMonthActivities(userData.id, y, m, startOfFetch);
+                    if (rawActivities && rawActivities.length > 0) {
+                        const uniqueMediaIds = [...new Set(rawActivities.map(act => act.media.id))];
+                        const officialDates = uniqueMediaIds.length > 0
+                            ? await calFetchOfficialListDates(userData.id, uniqueMediaIds)
+                            : [];
+                        const processed = calProcessCalendarData(rawActivities, officialDates, y, m);
+                        calGlobalCache[k] = {
+                            ...calGlobalCache[k],
+                            id: k,
+                            processed,
+                            lastSyncUnix: currentUnix,
+                            rawActivities,
+                            officialDates
+                        };
+                    } else if (calGlobalCache[k]?.rawActivities?.length > 0) {
+                        const existing = calGlobalCache[k];
+                        existing.processed = calProcessCalendarData(existing.rawActivities, existing.officialDates || [], y, m);
+                    }
+                } catch (err) {
+                    console.warn(`Failed live sync for ${k}, keeping cached data:`, err);
+                }
+            } else if (calGlobalCache[k]?.rawActivities?.length > 0) {
+                const existing = calGlobalCache[k];
+                existing.processed = calProcessCalendarData(existing.rawActivities, existing.officialDates || [], y, m);
+            }
+
+            if (!calGlobalCache[k]) {
+                calSetStatus("");
+                alert(`No data found for ${label}.`);
+                return;
+            }
+
+            calSetStatus(`Verifying first entries in ${label} start at Ch 1...`);
+            await calSleep(50);
+            const { adjustedCount, adjustedEntries } = calNormalizeMonthFirstEntriesToOne(y, m);
+
+            if (userData) {
+                calRecalculateHistoricBanners(userData.liveChapters, userData.liveTitles);
+            } else {
+                calRecalculateHistoricBanners();
+            }
+
+            await saveMonthToDB(k, calGlobalCache[k]);
+
+            calLastSyncLog = calBuildSyncChangelog(beforeSnap, calGlobalCache[k], adjustedEntries, y, m);
+            const changeCount = calLastSyncLog.items.length;
+
+            calNavigateMonth();
+            const summaryMsg = changeCount > 0
+                ? `Synced ${label} — ${changeCount} change${changeCount === 1 ? '' : 's'} (View Changelog)`
+                : `Synced ${label} — No changes (View Changelog)`;
+            calSetStatus(summaryMsg, calOpenSyncLog);
+        } catch (err) {
+            calSetStatus("");
+            alert(`Sync Month error: ${err.message}`);
+        } finally {
+            allBtns.forEach(b => b.disabled = false);
+            if (syncMonthBtn) syncMonthBtn.classList.remove('cal-spin');
+            if (syncMonthBtnMobile) syncMonthBtnMobile.classList.remove('cal-spin');
         }
     }
 
